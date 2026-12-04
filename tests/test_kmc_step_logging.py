@@ -130,6 +130,7 @@ class _FakeRefinement:
     def __init__(self, outputs: list[EventRefinementOutput]) -> None:
         self._outputs = outputs
         self.results: list[Any] = []
+        self.e_thr = 0.0
 
     def get_successes_results(self) -> list[EventRefinementOutput]:
         """Return the canned refined events."""
