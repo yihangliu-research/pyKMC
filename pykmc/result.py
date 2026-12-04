@@ -235,17 +235,31 @@ class RefinementsInfo:
     Attributes
     ----------
     n_attempts : int
-        Total number of refinement attempts.
+        Total number of refinement attempts, including the events above the
+        refinement threshold that keep their generic barrier.
     n_sucesses : int
-        Number of successful refinements.
-    n_fails : dict[str, int]
-        Dictionary mapping refinement failure reasons.
+        Number of successful refinements (generic ones included).
+    n_partn_jobs : int
+        Number of attempts that ran a pARTn refinement.
+    n_generic : int
+        Number of attempts above the refinement threshold, which keep the
+        generic barrier without running pARTn.
+    e_thr : float
+        Refinement threshold (eV) of the step: events with a higher generic
+        barrier are not refined.
+    n_fails : dict[str, dict]
+        For each failure reason: the count ``n`` and, per failure, the
+        reference event, central atom, symmetry index, generic barrier and
+        reason-specific details.
 
     """
 
     n_attempts: int
     n_sucesses: int
-    n_fails: dict[str, int]
+    n_partn_jobs: int
+    n_generic: int
+    e_thr: float
+    n_fails: dict[str, dict]
 
 
 @dataclass

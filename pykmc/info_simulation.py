@@ -135,13 +135,20 @@ def info_is_valid_reference_events(
 
 def info_refinements(
     results_refinements: list[Result[EventRefinementOutput, ErrorType]],
+    e_thr: float,
 ) -> RefinementsInfo:
     """Construct the dataclass containing information on the refinements procedure.
+
+    Every failure is listed with its reference event, central atom and generic
+    barrier (and symmetry index once past PSR), so that no failed event goes
+    unnoticed. Failure types not handled below are counted under ``other``.
 
     Parameters
     ----------
     results_refinements : list[Result[EventRefinementOutput, ErrorType]]
         list of results from the refinement procedure.
+    e_thr : float
+        Refinement threshold (eV) used this step.
 
     Returns
     -------
@@ -151,43 +158,107 @@ def info_refinements(
     """
     n_attempts = len(results_refinements)
     n_successes = 0
+    n_generic = 0
+    n_psr_fails = 0
+    psr_keys = ("no_match_found", "matching_score_>_matching_threshold")
+    extra = {
+        "matching_score_>_matching_threshold": ["matching_score"],
+        "invalid_dE": ["sym", "dE_refined"],
+        "invalid_minima": ["sym"],
+        "event_not_found": ["sym", "partn_error"],
+        "other": ["sym", "error"],
+    }
+    keys = (*psr_keys, "invalid_dE", "invalid_minima", "event_not_found", "other")
     n_fails = {
-        "no_match_found": {"n": 0, "ref_event": []},
-        "matching_score_>_matching_threshold": {
+        key: {
             "n": 0,
             "ref_event": [],
-            "matching_score": [],
-        },
-        "invalid_dE": {"n": 0, "ref_event": []},
-        "invalid_minima": {"n": 0, "ref_event": []},
-        "event_not_found": {"n": 0, "ref_event": []},
+            "central_atom": [],
+            "dE_reference": [],
+            **{k: [] for k in extra.get(key, [])},
+        }
+        for key in keys
     }
     for res in results_refinements:
         if res.is_ok():
             n_successes += 1
-        else:
-            match res.err_value().type:
-                case PSRError.NO_MATCH_FOUND:
-                    n_fails["no_match_found"]["n"] += 1
-                    n_fails["no_match_found"]["ref_event"].append(
-                        res.err_value().variables["n_ref_event"]
-                    )
-                case PSRError.MATCHING_SCORE_ABOVE_ACCEPTANCE_THRESHOLD:
-                    n_fails["matching_score_>_matching_threshold"]["n"] += 1
-                    n_fails["matching_score_>_matching_threshold"]["ref_event"].append(
-                        res.err_value().variables["n_ref_event"]
-                    )
-                    n_fails["matching_score_>_matching_threshold"][
-                        "matching_score"
-                    ].append(res.err_value().variables["matching_score"])
-                case ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER:
-                    n_fails["invalid_dE"]["n"] += 1
-                case ErrorType.REFINEMENT_INVALID_MINIMA:
-                    n_fails["invalid_min"]["n"] += 1
-                case ErrorType.EVENT_NOT_FOUND:
-                    n_fails["event_not_found"]["n"] += 1
+            if res.ok_value().refined == "F":
+                n_generic += 1
+            continue
+        err = res.err_value()
+        variables = err.variables if isinstance(err.variables, dict) else {}
+        match err.type:
+            case PSRError.NO_MATCH_FOUND:
+                key = "no_match_found"
+            case PSRError.MATCHING_SCORE_ABOVE_ACCEPTANCE_THRESHOLD:
+                key = "matching_score_>_matching_threshold"
+                n_fails[key]["matching_score"].append(variables.get("matching_score"))
+            case ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER:
+                key = "invalid_dE"
+                n_fails[key]["dE_refined"].append(variables.get("dE_refined"))
+            case ErrorType.REFINEMENT_INVALID_MINIMA:
+                key = "invalid_minima"
+            case ErrorType.EVENT_NOT_FOUND:
+                key = "event_not_found"
+                n_fails[key]["partn_error"].append(_partn_error_text(err.details))
+            case _:
+                key = "other"
+                name = getattr(err.type, "name", str(err.type))
+                n_fails[key]["error"].append(f"{name}: {err.message}")
+        if key in psr_keys:
+            n_psr_fails += 1
+        entry = n_fails[key]
+        entry["n"] += 1
+        entry["ref_event"].append(_as_int(variables.get("n_ref_event")))
+        entry["central_atom"].append(_as_int(variables.get("central_atom")))
+        entry["dE_reference"].append(variables.get("dE_reference"))
+        if "sym" in entry:
+            entry["sym"].append(_as_int(variables.get("sym")))
 
-    return RefinementsInfo(n_attempts, n_successes, n_fails)
+    return RefinementsInfo(
+        n_attempts=n_attempts,
+        n_sucesses=n_successes,
+        n_partn_jobs=n_attempts - n_generic - n_psr_fails,
+        n_generic=n_generic,
+        e_thr=float(e_thr),
+        n_fails=n_fails,
+    )
+
+
+def refinements_summary(info: RefinementsInfo) -> str:
+    """One pykmc.log line: how many pARTn refinements succeeded this step."""
+    n_partn_ok = info.n_sucesses - info.n_generic
+    rate = (
+        f"{100 * n_partn_ok / info.n_partn_jobs:.1f}%" if info.n_partn_jobs else "n/a"
+    )
+    n_psr = (
+        info.n_fails["no_match_found"]["n"]
+        + info.n_fails["matching_score_>_matching_threshold"]["n"]
+    )
+    return (
+        f"\t :=> Refinement summary: {n_partn_ok}/{info.n_partn_jobs} pARTn "
+        f"refinements succeeded ({rate}), {n_psr} PSR rejections, {info.n_generic} "
+        f"events above e_thr = {info.e_thr:.4f} eV kept the generic barrier"
+    )
+
+
+def _as_int(value):
+    """Plain int (or None) so that the YAML output stays readable."""
+    return None if value is None else int(value)
+
+
+def _partn_error_text(details) -> str:
+    """Text of the pARTn error of the last refinement attempt.
+
+    ``partn_refine`` stores ``artn.get_error()`` = ``(code, message)``. Code 0 means
+    pARTn reported no error: the attempts failed on ``r_delr_sad_thr``.
+    """
+    if isinstance(details, (tuple, list)) and len(details) == 2:
+        code, msg = details
+        if int(code) == 0:
+            return "0: no pARTn error (delr_sad >= r_delr_sad_thr)"
+        return f"{int(code)}: {str(msg).strip()}"
+    return str(details)
 
 
 def info_active_events(system_types, reference_table, active_table) -> EventsInfo:

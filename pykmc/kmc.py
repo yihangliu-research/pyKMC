@@ -39,6 +39,7 @@ from .info_simulation import (
     info_reference_event_searches,
     info_is_valid_reference_events,
     info_refinements,
+    refinements_summary,
     info_active_events,
     info_basin_events,
 )
@@ -254,6 +255,10 @@ class KMC:
                 subset_reference_event_table,
                 existing_pairs=self.active_table.existing_pairs(),
             )
+            refinements_info = self.get_info_refinements(
+                refinement.results, refinement.e_thr
+            )
+            self.loggers.info("log", refinements_summary(refinements_info))
 
             # == ADD ACTIVE EVENT TO ACTIVE EVENT TABLE ==
             # The persistent self.active_table is extended in place; recycled
@@ -444,7 +449,6 @@ class KMC:
             is_valid_events_info = self.get_info_is_valid_reference_events(
                 results_is_valid_events
             )
-            refinements_info = self.get_info_refinements(refinement.results)
             kmc_loop_info = KMCLoopInfo(
                 step=step,
                 atomic_environment_info=atomic_environment_info,
@@ -978,7 +982,9 @@ class KMC:
         return info_is_valid_reference_events(results_is_valid_events)
 
     def get_info_refinements(
-        self, results_refinements: list[Result[EventSearchOutput, ErrorType]]
+        self,
+        results_refinements: list[Result[EventSearchOutput, ErrorType]],
+        e_thr: float,
     ) -> RefinementsInfo:
         """Get informations on refined events.
 
@@ -988,6 +994,8 @@ class KMC:
         ----------
         results_refinements : list[Result[EventSearchOutput, ErrorType]]
            List of Results from the refinements.
+        e_thr : float
+           Refinement threshold (eV) used this step.
 
         Returns
         -------
@@ -995,7 +1003,7 @@ class KMC:
            The dataclass with refinements informations.
 
         """
-        return info_refinements(results_refinements)
+        return info_refinements(results_refinements, e_thr)
 
     def _initialize(self) -> None:
         """Initialize the KMC attributes.
