@@ -167,7 +167,7 @@ class BasinsGenericEvents:
         self.explorer = BasinGenericEventExplorer(
             config=self.config, reference_table=self.reference_table
         )
-        self.selector = FPTASelector()
+        self.selector = FPTASelector(exit_state_rule=self.config.basin.exit_state_rule)
         new_system = System(
             positions=system.positions.copy(),
             types=system.types.copy(),
