@@ -311,6 +311,19 @@ class KMC:
             )
 
             # == Update System ==
+            reconstruction_out = self.reconstruction(active_table)
+            if reconstruction_out is None:
+                # No executable event: write this step's pykmc.info before closing.
+                self._log_step_info(
+                    step,
+                    new_environments,
+                    event_search.results,
+                    results_is_valid_events,
+                    refinement,
+                    event_search_records,
+                )
+                self._close()
+                return
             (
                 result_reconstruction,
                 delta_t,
@@ -318,7 +331,7 @@ class KMC:
                 idx_selected_event,
                 err_reference,
                 err_ae,
-            ) = self.reconstruction(active_table)
+            ) = reconstruction_out
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -491,34 +504,14 @@ class KMC:
             ##=>Minimize
 
             # == Log informations ==
-            atomic_environment_info = self.get_info_atomic_environments(
-                new_environments
+            self._log_step_info(
+                step,
+                new_environments,
+                event_search.results,
+                results_is_valid_events,
+                refinement,
+                event_search_records,
             )
-            reference_event_searches_info = self.get_info_reference_event_searches(
-                event_search.results
-            )
-            is_valid_events_info = self.get_info_is_valid_reference_events(
-                results_is_valid_events
-            )
-            refinements_info = self.get_info_refinements(refinement.results)
-            refinements_info.n_run = refinement.n_run
-            event_cache_info = (
-                self.event_cache.take_step_info()
-                if self.event_cache is not None
-                else None
-            )
-            kmc_loop_info = KMCLoopInfo(
-                step=step,
-                atomic_environment_info=atomic_environment_info,
-                reference_event_searches_info=reference_event_searches_info,
-                valid_event_info=is_valid_events_info,
-                refinements_info=refinements_info,
-                event_cache_info=event_cache_info,
-                reference_event_searches=event_search_records,
-            )
-            self.loggers.info("info", kmc_loop_info.output_msg())
-            if event_cache_info is not None:
-                self._warn_outside()
 
             elapsed_real = time.time() - start_real
 
@@ -965,8 +958,9 @@ class KMC:
                 self.loggers.info("log", "\t :=> Removing active event.")
                 active_table.remove(idx_selected_event)
         else:
+            # No executable event: the caller writes the step's info and closes.
             self.loggers.error("log", "All event reconstuctions failed.")
-            self._close()
+            return None
         return (
             result_reconstruction,
             delta_t,
@@ -1212,6 +1206,41 @@ class KMC:
             self.system.update_positions(new_positions)
         self.total_energy = total_energy
         self.potential_energy = self.manager.group_get_potential_energy()
+
+    def _log_step_info(
+        self,
+        step: int,
+        new_environments: list[str],
+        results_reference_event_searches: list[Result[EventSearchOutput, ErrorInfo]],
+        results_is_valid_events: list[Result[pd.DataFrame, ErrorInfo]],
+        refinement: Refinement,
+        event_search_records: list[dict],
+    ) -> None:
+        """Write the step's block to pykmc.info (and the event cache's warning)."""
+        atomic_environment_info = self.get_info_atomic_environments(new_environments)
+        reference_event_searches_info = self.get_info_reference_event_searches(
+            results_reference_event_searches
+        )
+        is_valid_events_info = self.get_info_is_valid_reference_events(
+            results_is_valid_events
+        )
+        refinements_info = self.get_info_refinements(refinement.results)
+        refinements_info.n_run = refinement.n_run
+        event_cache_info = (
+            self.event_cache.take_step_info() if self.event_cache is not None else None
+        )
+        kmc_loop_info = KMCLoopInfo(
+            step=step,
+            atomic_environment_info=atomic_environment_info,
+            reference_event_searches_info=reference_event_searches_info,
+            valid_event_info=is_valid_events_info,
+            refinements_info=refinements_info,
+            event_cache_info=event_cache_info,
+            reference_event_searches=event_search_records,
+        )
+        self.loggers.info("info", kmc_loop_info.output_msg())
+        if event_cache_info is not None:
+            self._warn_outside()
 
     def get_info_atomic_environments(
         self, new_environments: list[str]
