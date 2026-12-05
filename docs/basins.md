@@ -75,6 +75,7 @@ The `Basin` object uses two additional components:
 
    * build matrix ( M ), solve ( P = e^{-Mt} P_0 )
    * use bisection to find ( t_{\text{exit}} ) and the exit state
+   * the exit state is drawn with `[Basin] exit_state_rule`: `absorbed` (default) weights each exit state by the probability already absorbed in it at ( t_{\text{exit}} ); `flux` weights it by the flux into it at ( t_{\text{exit}} ), ( \sum_i p_i(t_{\text{exit}}) k_{ij} ), which is the exit law of the absorbing Markov chain given the exit time (Puchala et al. 2010, Eq. 5)
 5. Build the result and return it to the KMC loop
 6. Replace the initially chosen KMC event with the basin event
 

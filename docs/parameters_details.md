@@ -463,6 +463,10 @@
   <details><summary>Description</summary>
   Energy threshold
   </details>
+- **`exit_state_rule`** : `Literal['absorbed', 'flux']`, default = `'absorbed'`
+  <details><summary>Description</summary>
+  How the exit state is drawn once the exit time t_exit is known. 'absorbed' = probability already absorbed in each exit state at t_exit (Ferasat et al. 2020, Eq. A9). 'flux' = flux into each exit state at t_exit, sum_i p_i(t_exit) k_ij (Puchala et al. 2010, Eq. 5), the exit law of the absorbing Markov chain given the exit time.
+  </details>
 
 ---
 

@@ -5,7 +5,9 @@ from .utils import solve_master_equation
 from pykmc.result import (
     Result,
     Ok,
+    Err,
     ErrorInfo,
+    ErrorType,
     BasinSelectorOutput,
     BasinExitTimeSolverOutput,
 )
@@ -25,12 +27,20 @@ class FPTASelector:
         3. Use a numerical solver to compute the exit time from the reduced system.
         4. Given the exit time, compute the probability distribution over the original absorbing states and select the exit state.
 
+    Step 4 follows ``exit_state_rule``:
+
+        - ``"absorbed"`` (default): weight of exit state j = probability already absorbed in j at t_exit, p_j(t_exit) [2].
+        - ``"flux"``: weight of exit state j = flux into j at t_exit, sum_i p_i(t_exit) k_ij over the transient states i [1].
+          Given the exit time, this is the exit law of the absorbing Markov chain.
+
     Attributes
     ----------
     M_abs : np.ndarray or None
         Full absorbing generator matrix (transient + absorbing states).
     M_abs_reduced : np.ndarray or None
         Reduced matrix where all absorbing states are merged into a single one.
+    exit_state_rule : str
+        ``"absorbed"`` or ``"flux"`` (see step 4).
 
     References
     ----------
@@ -38,10 +48,15 @@ class FPTASelector:
     [2] doi.org/10.1063/5.0015039
     """
 
-    def __init__(self) -> None:
+    def __init__(self, exit_state_rule: str = "absorbed") -> None:
 
+        if exit_state_rule not in ("absorbed", "flux"):
+            raise ValueError(
+                f"exit_state_rule must be 'absorbed' or 'flux', got {exit_state_rule!r}"
+            )
         self.M_abs = None  # Absorbing Markov chain generator matrix
         self.M_abs_reduced = None  # Reduced absorbing markoc chain generator matrix
+        self.exit_state_rule = exit_state_rule
 
     def select_from_connectivity(
         self, connectivity_table: StatesConnectivity
@@ -58,7 +73,8 @@ class FPTASelector:
         -------
         Result[BasinSelectorOutput, ErrorInfo]
             - Ok(BasinSelectorOutput(t_exit, exit_state) ) on success.
-            - Err(ErrorInfo) if exit time solver failed.
+            - Err(ErrorInfo) if exit time solver failed, or if no exit state has a
+              positive weight at t_exit.
         """
 
         # Number of transient states
@@ -77,6 +93,16 @@ class FPTASelector:
 
         # Find exit state
         exit_state = self.select_absorbing_state(t_exit=t_exit)
+        if exit_state is None:
+            return Err(
+                ErrorInfo(
+                    type=ErrorType.BASIN_EXIT_STATE_NOT_FOUND,
+                    message=(
+                        "Basin: no exit state has a positive weight at t_exit = {} "
+                        "(exit_state_rule = {})".format(t_exit, self.exit_state_rule)
+                    ),
+                )
+            )
 
         return Ok(BasinSelectorOutput(t_exit=t_exit, exit_state=exit_state))
 
@@ -184,7 +210,7 @@ class FPTASelector:
 
         return result
 
-    def select_absorbing_state(self, t_exit: float) -> int:
+    def select_absorbing_state(self, t_exit: float) -> int | None:
         """
         Find which absorbing state is reached at the given exit time.
 
@@ -195,9 +221,10 @@ class FPTASelector:
 
         Returns
         -------
-        int
+        int or None
             Index of the absorbing state selected (matching the original
-            numbering of the full matrix M_abs).
+            numbering of the full matrix M_abs), or None if no absorbing state
+            has a positive weight.
         """
 
         # Compute full probability vector
@@ -208,14 +235,24 @@ class FPTASelector:
         # compute P = ext(-Mt)p0
         p = solve_master_equation(self.M_abs, t_exit, p0)
 
-        # Select only absorbing state
-        p_absorbing = p[len(self.M_abs_reduced) - 1 :]
+        n_transient = len(self.M_abs_reduced) - 1
+        if self.exit_state_rule == "flux":
+            # Flux into each absorbing state j at t_exit: sum_i p_i k_ij, with
+            # M_abs[j, i] = -k_ij. Clip round-off negatives of the small p_i.
+            p_transient = np.clip(p[:n_transient], 0.0, None)
+            weights = -self.M_abs[n_transient:, :n_transient] @ p_transient
+        else:
+            # Probability already absorbed in each absorbing state
+            weights = p[n_transient:]
+        total = np.sum(weights)
+        if not (np.isfinite(total) and total > 0.0):
+            return None
         # asjust so sum gives 1
-        p_absorbing = p_absorbing / np.sum(p_absorbing)
+        p_absorbing = weights / total
 
         # choose exit state
         p_absorbing_cumul = np.cumsum(p_absorbing)
         r2 = np.random.random()
         state_exit = np.searchsorted(p_absorbing_cumul, r2)
 
-        return state_exit + len(self.M_abs_reduced) - 1
+        return state_exit + n_transient
