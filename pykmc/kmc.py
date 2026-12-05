@@ -935,9 +935,7 @@ class KMC:
         """Write the step's block to pykmc.info."""
         kmc_loop_info = KMCLoopInfo(
             step=step,
-            atomic_environment_info=self.get_info_atomic_environments(
-                new_environments
-            ),
+            atomic_environment_info=self.get_info_atomic_environments(new_environments),
             reference_event_searches_info=self.get_info_reference_event_searches(
                 results_reference_event_searches
             ),
