@@ -39,6 +39,7 @@ from .info_simulation import (
     info_reference_event_searches,
     info_is_valid_reference_events,
     info_refinements,
+    refinements_summary,
     info_active_events,
     info_basin_events,
 )
@@ -254,6 +255,10 @@ class KMC:
                 subset_reference_event_table,
                 existing_pairs=self.active_table.existing_pairs(),
             )
+            refinements_info = self.get_info_refinements(
+                refinement.results, refinement.e_thr
+            )
+            self.loggers.info("log", refinements_summary(refinements_info))
 
             # == ADD ACTIVE EVENT TO ACTIVE EVENT TABLE ==
             # The persistent self.active_table is extended in place; recycled
@@ -272,6 +277,19 @@ class KMC:
             )
 
             # == Update System ==
+            reconstruction_out = self.reconstruction(active_table)
+            if reconstruction_out is None:
+                # No executable event: write this step's pykmc.info (with its
+                # refinement failures) before closing.
+                self._log_step_info(
+                    step,
+                    new_environments,
+                    event_search.results,
+                    results_is_valid_events,
+                    refinements_info,
+                )
+                self._close()
+                return
             (
                 result_reconstruction,
                 delta_t,
@@ -279,7 +297,7 @@ class KMC:
                 idx_selected_event,
                 err_reference,
                 err_ae,
-            ) = self.reconstruction(active_table)
+            ) = reconstruction_out
             events_info = info_active_events(
                 self.system.types, self.reference_table, active_table
             )
@@ -435,24 +453,13 @@ class KMC:
             ##=>Minimize
 
             # == Log informations ==
-            atomic_environment_info = self.get_info_atomic_environments(
-                new_environments
+            self._log_step_info(
+                step,
+                new_environments,
+                event_search.results,
+                results_is_valid_events,
+                refinements_info,
             )
-            reference_event_searches_info = self.get_info_reference_event_searches(
-                event_search.results
-            )
-            is_valid_events_info = self.get_info_is_valid_reference_events(
-                results_is_valid_events
-            )
-            refinements_info = self.get_info_refinements(refinement.results)
-            kmc_loop_info = KMCLoopInfo(
-                step=step,
-                atomic_environment_info=atomic_environment_info,
-                reference_event_searches_info=reference_event_searches_info,
-                valid_event_info=is_valid_events_info,
-                refinements_info=refinements_info,
-            )
-            self.loggers.info("info", kmc_loop_info.output_msg())
 
             elapsed_real = time.time() - start_real
 
@@ -829,8 +836,9 @@ class KMC:
                 self.loggers.info("log", "\t :=> Removing active event.")
                 active_table.remove(idx_selected_event)
         else:
+            # No executable event: the caller writes the step's info and closes.
             self.loggers.error("log", "All event reconstuctions failed.")
-            self._close()
+            return None
         return (
             result_reconstruction,
             delta_t,
@@ -916,6 +924,28 @@ class KMC:
         self.total_energy = total_energy
         self.potential_energy = self.manager.group_get_potential_energy()
 
+    def _log_step_info(
+        self,
+        step: int,
+        new_environments: list[str],
+        results_reference_event_searches: list[Result[EventSearchOutput, ErrorInfo]],
+        results_is_valid_events: list[Result[pd.DataFrame, ErrorInfo]],
+        refinements_info: RefinementsInfo,
+    ) -> None:
+        """Write the step's block to pykmc.info."""
+        kmc_loop_info = KMCLoopInfo(
+            step=step,
+            atomic_environment_info=self.get_info_atomic_environments(new_environments),
+            reference_event_searches_info=self.get_info_reference_event_searches(
+                results_reference_event_searches
+            ),
+            valid_event_info=self.get_info_is_valid_reference_events(
+                results_is_valid_events
+            ),
+            refinements_info=refinements_info,
+        )
+        self.loggers.info("info", kmc_loop_info.output_msg())
+
     def get_info_atomic_environments(
         self, new_environments: list[str]
     ) -> AtomicEnvironmentInfo:
@@ -978,7 +1008,9 @@ class KMC:
         return info_is_valid_reference_events(results_is_valid_events)
 
     def get_info_refinements(
-        self, results_refinements: list[Result[EventSearchOutput, ErrorType]]
+        self,
+        results_refinements: list[Result[EventSearchOutput, ErrorType]],
+        e_thr: float,
     ) -> RefinementsInfo:
         """Get informations on refined events.
 
@@ -988,6 +1020,8 @@ class KMC:
         ----------
         results_refinements : list[Result[EventSearchOutput, ErrorType]]
            List of Results from the refinements.
+        e_thr : float
+           Refinement threshold (eV) used this step.
 
         Returns
         -------
@@ -995,7 +1029,7 @@ class KMC:
            The dataclass with refinements informations.
 
         """
-        return info_refinements(results_refinements)
+        return info_refinements(results_refinements, e_thr)
 
     def _initialize(self) -> None:
         """Initialize the KMC attributes.

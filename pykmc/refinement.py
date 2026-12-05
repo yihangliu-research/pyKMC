@@ -79,6 +79,7 @@ class Refinement:
             df_reference_events
         )
         e_thr = self.get_energy_thr_refine(df_reference_events, supposed_ktot)
+        self.e_thr = e_thr  # reported in pykmc.info and pykmc.log
         self.loggers.info("log", "\t :=> Refining {} events".format(total_refinements))
 
         all_futures = []
@@ -133,17 +134,24 @@ class Refinement:
                     res.ok_value().dE_forward = res.ok_value().E_saddle
                 else:
                     res.ok_value().dE_forward = res.ok_value().E_saddle - total_energy
+                dE_refined = res.ok_value().dE_forward
                 res = self.check_refinement_energy(
                     res,
-                    abs(res.ok_value().dE_forward - ctx["reference_energy_barrier"]),
+                    abs(dE_refined - ctx["reference_energy_barrier"]),
                     self.config.eventsearch.refined_energy_thr,
                 )
+                if not res.is_ok():
+                    res.err_value().variables = {"dE_refined": float(dE_refined)}
 
-            else:
+            if not res.is_ok():
+                # Say which event failed, for the refinement statistics in pykmc.info
                 err = res.err_value()
                 if not isinstance(err.variables, dict):
                     err.variables = {}
                 err.variables["n_ref_event"] = ctx["num_reference_event"]
+                err.variables["central_atom"] = ctx["central_atom"]
+                err.variables["sym"] = ctx["sym"]
+                err.variables["dE_reference"] = float(ctx["reference_energy_barrier"])
 
             self.results.append(res)
 
@@ -215,7 +223,13 @@ class Refinement:
         if not result_psr.is_ok():
             f = concurrent.futures.Future()
             f.set_result(result_psr)
-            future_context[f] = {"num_reference_event": dfevent["idx_ref"]}
+            # PSR fails for the event as a whole, before symmetries: sym = -1
+            future_context[f] = {
+                "num_reference_event": dfevent["idx_ref"],
+                "reference_energy_barrier": dfevent["energy_barrier"],
+                "central_atom": int(at_idx),
+                "sym": -1,
+            }
             return f
 
         else:
@@ -241,8 +255,8 @@ class Refinement:
                 self.system.positions.copy()
             )  # save to restore system after
 
-            for sym_matrix, perm_matrix in zip(
-                dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False
+            for sym, (sym_matrix, perm_matrix) in enumerate(
+                zip(dfevent.at["sym_matrix"], dfevent.at["sym_perm"], strict=False)
             ):
                 ###=> Apply symmetries to displacements
                 new_displacement_saddle = geometry.transform_positions(
@@ -337,6 +351,8 @@ class Refinement:
                     "num_reference_event": dfevent["idx_ref"],
                     "reference_energy_barrier": dfevent["energy_barrier"],
                     "neighbors": neighbors.copy(),
+                    "central_atom": int(at_idx),
+                    "sym": sym,
                 }
 
                 # => Restore the system to its initial state
