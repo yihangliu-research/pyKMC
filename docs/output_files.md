@@ -72,8 +72,27 @@ valid_event_info:
 refinements_info:
   n_attempts: 12
   n_sucesses: 12
-  ...
+  # n_fails omitted here
+  n_partn_jobs: 12
+  n_generic: 0
+  e_thr: 1.2883775821133896
 ```
+
+`n_attempts` counts the results of this step's refinement stage. A failed
+point set registration (PSR) gives one result before symmetry expansion.
+For a match, each symmetry gives a separate result. `n_sucesses` includes
+the `n_generic` candidates that kept their reference barrier above the
+threshold `e_thr` (eV). `n_partn_jobs` counts submissions to pARTn.
+Retries within a submission count once.
+
+If a candidate fails, `failures` records its `type`, reference table index
+`ref_event`, central atom index `central_atom` and reference barrier
+`dE_reference` (eV). `sym` indexes the symmetry operation for that reference
+event in this step. Indices start at zero. PSR failures have no `sym`.
+Other details depend on the failure, including `matching_score`, the
+rejected `dE_refined` (eV) or the last pARTn `partn_code` and `partn_message`.
+Empty fields are omitted. The last step is recorded even if no event
+can be executed.
 
 ## `pykmc.log`
 
@@ -81,8 +100,7 @@ The main log: pyKMC version and git commit, number of MPI ranks, parameters of t
 
 ```
 pyKMC version : 1.0.0
-Git branch    : release/1.0.0
-Git commit    : v1.0.0-rc1
+...
 MPI ranks     : 8
 ...
 :=> Random seed = 12345
@@ -91,9 +109,14 @@ Step : 1
 	 :=> Searching 10 reference events
 	 :=> Adding 1 events to the reference table
 	 :=> Refining 12 events
+	 :=> Refinements accepted: 12/12 (100.0%), 0 PSR rejections, 0 generic events
 	 :=> 12 active events after removing duplicates.
 	 :=> Event Reconstruction
 ```
+
+The acceptance line counts successful pARTn refinements
+(`n_sucesses - n_generic`) out of `n_partn_jobs`, before duplicate removal
+and reconstruction. With no submissions it reports `0/0 (n/a)`.
 
 ## `trajkmc.xyz`
 
