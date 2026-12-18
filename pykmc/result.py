@@ -71,8 +71,12 @@ class EventSearchOutput:
         Forward energy barrier (min1 → saddle).
     dE_backward : float
         Backward energy barrier (min2 → saddle).
-    move_atom_index : int
-        Index of the atom that moved the most during the transition.
+    move1_atom_index : int
+        Index of the atom that moves the most from the initial state to the
+        saddle point, the key of the forward event.
+    move2_atom_index : int
+        Index of the atom that moves the most from the final state to the
+        saddle point, the key of the backward event.
     cell : Optional[np.ndarray]
         Simulation cell, if applicable.
 
@@ -84,8 +88,8 @@ class EventSearchOutput:
     min2_positions: np.ndarray
     dE_forward: float
     dE_backward: float
-    move_atom_index: int
-    # map: np.ndarray
+    move1_atom_index: int
+    move2_atom_index: int
     cell: Optional[np.ndarray] = None
     types: Optional[list] = None
 
@@ -128,7 +132,7 @@ class EventRefinementOutput:
 
 @dataclass
 class ReconstructionOutput:
-    """Store the result of a reconstruction"""
+    """Store the result of a reconstruction."""
 
     min1_positions: np.ndarray
     saddle_positions: np.ndarray
@@ -138,7 +142,7 @@ class ReconstructionOutput:
 
 @dataclass
 class BasinSelectorOutput:
-    """ "Store the result of the selector"""
+    """Store the result of the selector."""
 
     t_exit: float
     exit_state: int
@@ -146,7 +150,7 @@ class BasinSelectorOutput:
 
 @dataclass
 class BasinExitTimeSolverOutput:
-    """Sotre the results of exit time solver"""
+    """Store the result of the exit time solver."""
 
     t_exit: float
 

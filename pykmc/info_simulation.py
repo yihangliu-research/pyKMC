@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from .basins import StatesConnectivity
+    from .event_table import ActiveEventTable, ReferenceEventTable
     from .kmc import KMC
 import pandas as pd
 
@@ -135,15 +137,15 @@ def info_is_valid_reference_events(
 
 
 def info_refinements(
-    results_refinements: list[Result[EventRefinementOutput, ErrorType]],
+    results_refinements: list[Result[EventRefinementOutput, ErrorInfo]],
     n_partn_jobs: int,
     e_thr: float,
 ) -> RefinementsInfo:
-    """Construct the dataclass containing information on the refinements procedure.
+    """Summarize the results of the refinement stage.
 
     Parameters
     ----------
-    results_refinements : list[Result[EventRefinementOutput, ErrorType]]
+    results_refinements : list[Result[EventRefinementOutput, ErrorInfo]]
         list of results from the refinement procedure.
     n_partn_jobs : int
         number of refinements sent to pARTn.
@@ -177,27 +179,28 @@ def info_refinements(
             if res.ok_value().refined == "F":
                 n_generic += 1
         else:
-            match res.err_value().type:
+            err = res.err_value()
+            match err.type:
                 case PSRError.NO_MATCH_FOUND:
                     n_fails["no_match_found"]["n"] += 1
                     n_fails["no_match_found"]["ref_event"].append(
-                        res.err_value().variables["n_ref_event"]
+                        err.variables["n_ref_event"]
                     )
                 case PSRError.MATCHING_SCORE_ABOVE_ACCEPTANCE_THRESHOLD:
                     n_fails["matching_score_>_matching_threshold"]["n"] += 1
                     n_fails["matching_score_>_matching_threshold"]["ref_event"].append(
-                        res.err_value().variables["n_ref_event"]
+                        err.variables["n_ref_event"]
                     )
                     n_fails["matching_score_>_matching_threshold"][
                         "matching_score"
-                    ].append(res.err_value().variables["matching_score"])
+                    ].append(err.variables["matching_score"])
                 case ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER:
                     n_fails["invalid_dE"]["n"] += 1
                 case ErrorType.REFINEMENT_INVALID_MINIMA:
                     n_fails["invalid_minima"]["n"] += 1
                 case ErrorType.EVENT_NOT_FOUND:
                     n_fails["event_not_found"]["n"] += 1
-            failures.append(info_refinement_failure(res.err_value()))
+            failures.append(info_refinement_failure(err))
 
     return RefinementsInfo(
         n_attempts, n_successes, n_fails, n_partn_jobs, n_generic, e_thr, failures
@@ -230,15 +233,22 @@ def info_refinement_failure(err: ErrorInfo) -> dict:
         "dE_refined": variables.get("dE_refined"),
         "matching_score": variables.get("matching_score"),
     }
-    if err.type == ErrorType.EVENT_NOT_FOUND and isinstance(err.details, tuple):
+    if (
+        err.type == ErrorType.EVENT_NOT_FOUND
+        and isinstance(err.details, tuple)
+        and len(err.details) == 2
+    ):
         # last pARTn attempt; code 0: converged, but delr_sad >= r_delr_sad_thr
         failure["partn_code"], failure["partn_message"] = err.details
     return failure
 
 
-def info_active_events(system_types, reference_table, active_table) -> EventsInfo:
-    """Construct dataclass with active events information"""
-
+def info_active_events(
+    system_types: np.ndarray,
+    reference_table: "ReferenceEventTable",
+    active_table: "ActiveEventTable",
+) -> EventsInfo:
+    """Collect the active events information."""
     # active table data
     central_atom = active_table.table["atom_index"].to_numpy(dtype=int, copy=True)
     types = np.array(system_types)[central_atom]
@@ -249,10 +259,16 @@ def info_active_events(system_types, reference_table, active_table) -> EventsInf
 
     # Needed mapping to access reference table info
     idx_ref = reference_table.table["idx_ref"].values
-    mapping_event_id = dict(zip(idx_ref, reference_table.table["event_id"].values))
-    mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values))
-    mapping_backward = dict(zip(idx_ref, reference_table.table["idx_backward"].values))
-    mapping_energy = dict(zip(idx_ref, reference_table.table["energy_barrier"].values))
+    mapping_event_id = dict(
+        zip(idx_ref, reference_table.table["event_id"].values, strict=True)
+    )
+    mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values, strict=True))
+    mapping_backward = dict(
+        zip(idx_ref, reference_table.table["idx_backward"].values, strict=True)
+    )
+    mapping_energy = dict(
+        zip(idx_ref, reference_table.table["energy_barrier"].values, strict=True)
+    )
 
     # get info applying mapping
     # Defensive: KMC.run evicts active rows whose reference event was purged, so
@@ -285,13 +301,15 @@ def info_active_events(system_types, reference_table, active_table) -> EventsInf
 
 
 def info_basin_events(
-    system_types, reference_table, connectivity_table, exit_state
+    system_types: np.ndarray,
+    reference_table: "ReferenceEventTable",
+    connectivity_table: "StatesConnectivity",
+    exit_state: int,
 ) -> EventsInfo:
-    """Construct dataclass with exit basin events"""
-
+    """Collect the basin exit events information."""
     # Only exit state
     data = connectivity_table.df[
-        connectivity_table.df["transient"] == False
+        connectivity_table.df["transient"].eq(False)
     ].reset_index(drop=True)
     idx_selected_event = data.index[data["state_connexion"] == exit_state][0]
 
@@ -305,9 +323,13 @@ def info_basin_events(
 
     # Needed mapping to extract reference table info
     idx_ref = reference_table.table["idx_ref"].values
-    mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values))
-    mapping_backward = dict(zip(idx_ref, reference_table.table["idx_backward"].values))
-    mapping_energy = dict(zip(idx_ref, reference_table.table["energy_barrier"].values))
+    mapping_dra = dict(zip(idx_ref, reference_table.table["dra"].values, strict=True))
+    mapping_backward = dict(
+        zip(idx_ref, reference_table.table["idx_backward"].values, strict=True)
+    )
+    mapping_energy = dict(
+        zip(idx_ref, reference_table.table["energy_barrier"].values, strict=True)
+    )
 
     # Apply mapping
     dra_i = np.array([mapping_dra[ref] for ref in reference_events])

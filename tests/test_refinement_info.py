@@ -51,7 +51,9 @@ def _partn_result(E_saddle):
     )
 
 
-def _refine(config, monkeypatch, barriers, psr_results, partn_results, total_energy):
+def _refine(
+    config, monkeypatch, barriers, psr_results, partn_results, total_energy, *, n_sym=1
+):
     """Run `Refinement.execute` on one atom, with one reference event per barrier.
 
     Returns the refinement info and the number of jobs sent to pARTn.
@@ -67,7 +69,7 @@ def _refine(config, monkeypatch, barriers, psr_results, partn_results, total_ene
     psr.match_and_check.side_effect = psr_results
     monkeypatch.setattr(PointSetRegistration, "create", lambda *a, **kw: psr)
     manager.partn_refine.side_effect = [_future(r) for r in partn_results]
-    config.control.refine_thr = 0.0  # e_thr = lowest barrier + 0.1 eV
+    config.control.refine_thr = 0.0  # e_thr = 0.1 eV
     config.eventsearch.active_volume = False
     reference_events = pd.DataFrame(
         [
@@ -81,8 +83,8 @@ def _refine(config, monkeypatch, barriers, psr_results, partn_results, total_ene
                 final_positions=xyz,
                 types=["Cu"],
                 move_atom_idx=0,
-                sym_matrix=[np.eye(3)],
-                sym_perm=[np.array([0])],
+                sym_matrix=[np.eye(3)] * n_sym,
+                sym_perm=[np.array([0])] * n_sym,
             )
             for idx_ref, barrier in enumerate(barriers)
         ]
@@ -181,6 +183,42 @@ def test_rejected_generic_event_is_not_a_partn_job(config_Cu, monkeypatch):
     )
     assert info.failures[1]["type"] == "REFINEMENT_INVALID_ENERGY_BARRIER"
     assert info.failures[1]["ref_event"] == 1
+
+
+def test_psr_rejection_and_two_symmetries(config_Cu, monkeypatch):
+    """PSR runs before the symmetry loop. Only the second reference submits jobs."""
+    score_error = Err(
+        ErrorInfo(
+            type=PSRError.MATCHING_SCORE_ABOVE_ACCEPTANCE_THRESHOLD,
+            message="score too high",
+            variables={"matching_score": 0.25},
+        )
+    )
+    bad_minimum = Err(
+        ErrorInfo(type=ErrorType.REFINEMENT_INVALID_MINIMA, message="invalid minimum")
+    )
+    info, n_calls = _refine(
+        config_Cu,
+        monkeypatch,
+        barriers=[0.04, 0.05],
+        psr_results=[score_error, ALIGNED],
+        partn_results=[_partn_result(0.05), bad_minimum],
+        total_energy=0.0,
+        n_sym=2,
+    )
+
+    stats = yaml.safe_load(KMCLoopInfo(step=1, refinements_info=info).output_msg())[
+        "refinements_info"
+    ]
+    assert stats["n_attempts"] == 3
+    assert stats["n_partn_jobs"] == n_calls == 2
+    assert stats["n_sucesses"] == 1
+    assert stats["n_fails"]["invalid_minima"]["n"] == 1
+    before_sym, after_sym = stats["failures"]
+    assert before_sym["matching_score"] == 0.25
+    assert "sym" not in before_sym
+    assert after_sym["type"] == "REFINEMENT_INVALID_MINIMA"
+    assert (after_sym["ref_event"], after_sym["sym"]) == (1, 1)
 
 
 def test_text_details_do_not_hide_the_failure():

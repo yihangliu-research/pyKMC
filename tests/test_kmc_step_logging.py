@@ -25,7 +25,7 @@ import yaml
 
 import pykmc.kmc as kmc_module
 from pykmc.kmc import KMC
-from pykmc.result import Err, ErrorInfo, ErrorType, EventRefinementOutput
+from pykmc.result import Err, ErrorInfo, ErrorType, EventRefinementOutput, Ok
 
 from .conftest import make_rate_constant
 
@@ -109,21 +109,6 @@ class _RecordingLoggers:
         )
 
 
-class _FakeOkResult:
-    """Minimal Ok-result wrapper matching the interface ``run`` uses."""
-
-    def __init__(self, value: Any) -> None:
-        self._value = value
-
-    def is_ok(self) -> bool:
-        """Mirror the result protocol."""
-        return True
-
-    def ok_value(self) -> Any:
-        """Return the wrapped reconstruction output."""
-        return self._value
-
-
 class _FakeEventSearch:
     """Event-search output with no successful searches."""
 
@@ -135,13 +120,13 @@ class _FakeEventSearch:
 
 
 class _FakeRefinement:
-    """Refinement output carrying one pre-built successful event."""
+    """Return the same candidates to the logger and the active table."""
 
     def __init__(
-        self, outputs: list[EventRefinementOutput], results: list[Any] = ()
+        self, outputs: list[EventRefinementOutput], *, failures: tuple = ()
     ) -> None:
         self._outputs = outputs
-        self.results = list(results)
+        self.results = [Ok(event) for event in outputs] + list(failures)
         self.n_partn_jobs = len(self.results)
         self.e_thr = 0.1
 
@@ -222,7 +207,7 @@ def test_step_log_reads_executed_row_before_prune(
     monkeypatch.setattr(
         sim,
         "reconstruction",
-        lambda table: (_FakeOkResult(reconstruction_output), 1.0, 1.0, 0, [], []),
+        lambda table: (Ok(reconstruction_output), 1.0, 1.0, 0, [], []),
     )
     monkeypatch.setattr(sim, "_close", lambda: None)
     monkeypatch.setattr(
@@ -241,6 +226,10 @@ def test_step_log_reads_executed_row_before_prune(
     line = sim.loggers.step_lines[0]
     assert line["num_reference_event"] == ref_idx
     assert line["energy_barrier"] == pytest.approx(0.5)
+    (block,) = sim.loggers.info_blocks
+    stats = yaml.safe_load(block)["refinements_info"]
+    assert stats["n_partn_jobs"] == stats["n_sucesses"] == 1
+    assert "failures" not in stats
 
     # The prune still ran after the log: with no recycler attached the
     # persistent active table is cleared for the next step.
@@ -269,7 +258,7 @@ def test_step_info_written_when_no_event_can_be_executed(
         system_Cu,
         reference_table_Cu_fake,
         visited_environments_Cu,
-        _FakeRefinement([], results=[failure]),
+        _FakeRefinement([], failures=(failure,)),
         monkeypatch,
     )
     monkeypatch.setattr(sim, "_close", sys.exit)

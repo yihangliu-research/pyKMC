@@ -1,23 +1,38 @@
+"""Active volume setup and pARTn calls restricted to it."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from ase.cell import Cell
 from ase.geometry import find_mic
-from ..region import CoreShellParams, RegionStrategy
+from ..region import CoreShellParams, Region
+
+if TYPE_CHECKING:
+    from ..config import Config
+    from ..engine.lammps import LammpsEngine
 
 
-def make_AV(engine, engine_buffer_ids) -> None:
+def make_AV(engine: LammpsEngine, engine_buffer_ids: np.ndarray) -> None:
     """Freeze the buffer atoms, given by their 1-based LAMMPS IDs."""
     if len(engine_buffer_ids):
         engine.command(f"group buffer id {' '.join(map(str, engine_buffer_ids))}")
         engine.command("fix f_buffer buffer setforce 0.0 0.0 0.0")
     else:
-        engine.command(f"group buffer empty")
+        engine.command("group buffer empty")
         engine.command("fix f_buffer buffer setforce 0.0 0.0 0.0")
-        print("No buffer atoms defined")
 
     engine.command("run 0 post no")
 
 
-def reset(engine, positions, types, cell, species) -> None:
+def reset(
+    engine: LammpsEngine,
+    positions: np.ndarray,
+    types: np.ndarray,
+    cell: np.ndarray,
+    species: list[str] | np.ndarray,
+) -> None:
     """Clear the LAMMPS instance and rebuild it with the active volume atoms only.
 
     The box is rebuilt by the engine itself, as for the full system.
@@ -44,8 +59,14 @@ def reset(engine, positions, types, cell, species) -> None:
 
 
 def partn_search_AV(
-    engine, central_atom_idx: int, positions, cell, type, rmov: float, rbuff: float
-) -> [np.array, int]:
+    engine: LammpsEngine,
+    central_atom_idx: int,
+    positions: np.ndarray,
+    cell: np.ndarray,
+    type: list[str] | np.ndarray,
+    rmov: float,
+    rbuff: float,
+) -> tuple[np.ndarray, np.ndarray]:
     """Rebuild the engine box with only the active volume around `central_atom_idx`.
 
     The active volume is a ``core_shell`` region around the central atom
@@ -61,45 +82,46 @@ def partn_search_AV(
         LAMMPS ID of the central atom.
 
     """
-    av = RegionStrategy.create(
+    av = Region.create(
         "core_shell",
         config=CoreShellParams(
             center_atom=central_atom_idx, core_radius=rmov, shell_thickness=rbuff
         ),
-    )
-    movable, buffer = av.partition(positions, cell)
-    atom_map = np.flatnonzero(movable | buffer)
+    ).compute(positions, cell=cell)
+    atom_map = np.asarray(av.select("inside"))
+    # The shell of the region is the fixed buffer. atom_map is sorted and
+    # contains it: searchsorted gives the position of each buffer atom in the
+    # active volume.
+    buffer_ids = np.searchsorted(atom_map, av.select("shell")) + 1
 
     reset(engine, positions[atom_map], np.asarray(type)[atom_map], cell, species=type)
-    make_AV(engine, np.flatnonzero(buffer[atom_map]) + 1)
+    make_AV(engine, buffer_ids)
     return atom_map, np.flatnonzero(atom_map == central_atom_idx) + 1
 
 
 def partn_refine_AV(
-    engine,
-    config,
+    engine: LammpsEngine,
+    config: Config,
     central_atom_idx: int,
-    positions,
-    cell,
-    type,
-    saddle_idx,
-    saddle_positions,
+    positions: np.ndarray,
+    cell: np.ndarray,
+    type: list[str] | np.ndarray,
+    saddle_idx: list[int] | np.ndarray,
+    saddle_positions: np.ndarray,
     rmov: float,
     rbuff: float,
     debug: bool = False,
-) -> [float, np.array, int]:
+) -> tuple[float, np.ndarray, np.ndarray]:
     """
-    Receive the system with the central atom index, define an active volume around this atom, then update the positions
-    with those for the saddle.
+    Compute the saddle energy of an event inside an active volume.
 
-    This was added in order to get the activation energy for an event, as the traditional method does not work for
-    Active Volumes.
+    Build an active volume around the central atom and set its positions to the
+    saddle ones.
 
     ``rmov`` and ``rbuff`` are the active volume radii (see :func:`partn_search_AV`).
     With ``debug``, the energy of the active volume is printed before and after
     a short minimization, to check that the active volume is large enough.
     """
-
     atom_map, central_lammps_id = partn_search_AV(
         engine, central_atom_idx, positions, cell, type, rmov, rbuff
     )
@@ -141,8 +163,13 @@ def partn_refine_AV(
 
 
 def position_results_AV(
-    atom_map, positions, cell, min1positions, min2positions, saddlepositions
-) -> [np.array, np.array, np.array, int]:
+    atom_map: np.ndarray,
+    positions: np.ndarray,
+    cell: np.ndarray,
+    min1positions: np.ndarray,
+    min2positions: np.ndarray,
+    saddlepositions: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
     """Map the active volume results of an event search back to the full system.
 
     ``min1positions``, ``min2positions`` and ``saddlepositions`` are the
@@ -151,18 +178,25 @@ def position_results_AV(
     of the active volume is atom ``atom_map[i]`` of the full system; the
     atoms outside the active volume keep their ``positions``.
 
+    The minima are in pARTn's order. The caller orients the event from the
+    minimum closer to the starting configuration, which may be the second one,
+    and swaps the two move atoms with the minima.
+
     Returns
     -------
     min1, min2, saddle : np.ndarray, shape (N, 3)
         Full-system positions at the two minima and at the saddle.
-    index_move : int
-        Full-system index of the atom that moves the most between the first
-        minimum and the saddle.
+    index1_move, index2_move : int
+        Full-system indices of the atoms that move the most between the first
+        minimum and the saddle, and between the second minimum and the saddle.
     """
-    # find atom that moves the most; minimum image, as pARTn returns wrapped
-    # coordinates and the atom that hops may cross the cell boundary
+    # find the atom that moves the most from each minimum; minimum image, as
+    # pARTn returns wrapped coordinates and the atom that hops may cross the
+    # cell boundary
     _, dist = find_mic(min1positions - saddlepositions, cell, pbc=True)
-    index_move_mapped = atom_map[np.argmax(dist)]
+    index1_move_mapped = atom_map[np.argmax(dist)]
+    _, dist = find_mic(min2positions - saddlepositions, cell, pbc=True)
+    index2_move_mapped = atom_map[np.argmax(dist)]
 
     min1positions_mapped = positions.copy()
     min2positions_mapped = positions.copy()
@@ -175,5 +209,6 @@ def position_results_AV(
         min1positions_mapped,
         min2positions_mapped,
         saddlepositions_mapped,
-        index_move_mapped,
+        index1_move_mapped,
+        index2_move_mapped,
     )

@@ -10,12 +10,11 @@ from pykmc import (
     Config,
     Reconstruction,
 )
-import random
+from functools import partial
 from .result import (
     EventSearchOutput,
     KMCLoopInfo,
     ErrorInfo,
-    ErrorType,
     Result,
     AtomicEnvironmentInfo,
     ReferenceEventSearchInfo,
@@ -23,13 +22,12 @@ from .result import (
     RefinementsInfo,
     EventRefinementOutput,
     ReconstructionOutput,
-    Err,
-    Ok,
 )
 import numpy as np
 from ase.io import write
 from ase import Atoms
 from .algorithms import rejection_free
+from .rng import resolve_seed, step_rng
 import sys
 import pandas as pd
 import pickle
@@ -46,7 +44,7 @@ from .eventsearch import EventSearch
 from .refinement import Refinement
 from .log import Colors
 import time
-from .utils import push_towards, compute_delr, per_atom_displacement
+from .utils import per_atom_displacement
 import copy
 from .basins.detection import DetectorThreshold
 from .basins import BasinsGenericEvents
@@ -104,6 +102,9 @@ class KMC:
         self.active_table: ActiveEventTable | None = None
         self._pre_exec_positions: np.ndarray | None = None
         self.bias: Bias | None = None
+        # Seed of the run (resolved in `run()`) and generator of the current step
+        self.seed: int | None = None
+        self.rng: np.random.Generator | None = None
         # The recycler decides what to carry over between KMC steps at
         # end-of-step; with no recycler the active table is cleared each
         # step (same observable behavior as prior releases).
@@ -177,6 +178,10 @@ class KMC:
                 ),
             )
 
+        # Random seed: every random draw of step N comes from step_rng(seed, N)
+        self.seed = self._get_seed()
+        self.loggers.info("log", ":=> Random seed = {}".format(self.seed))
+
         # LOOP KMC PARAMETERS
         nkmc_steps = self.config.control.n_steps
         last_step += 1
@@ -191,6 +196,7 @@ class KMC:
         # KMC LOOP
         for step in range(last_step, nkmc_steps + last_step):
             start_real = time.time()
+            self.rng = step_rng(self.seed, step)
             # Positions at the end of the previous step, for the displacement output
             step_start_positions = self.system.positions.copy()
 
@@ -225,9 +231,13 @@ class KMC:
             ##=>Check if the event is valid, ie if not already present and has a valid energy barrier if yes add it to the reference table
             search_results = event_search.get_successes_results()
             if self.inactive_ae is not None:
+                # discard events whose forward or backward key atom is inactive
                 inactive_set = set(self.inactive_ae.get_atoms_with_id("in"))
                 search_results = [
-                    r for r in search_results if r.move_atom_index not in inactive_set
+                    r
+                    for r in search_results
+                    if r.move1_atom_index not in inactive_set
+                    and r.move2_atom_index not in inactive_set
                 ]
             results_is_valid_events = self.add_reference_events(search_results)
 
@@ -257,7 +267,7 @@ class KMC:
             refinements_info = self.get_info_refinements(
                 refinement.results, refinement.n_partn_jobs, refinement.e_thr
             )
-            self.loggers.info("log", "\t :=> " + refinements_info.summary())
+            self.loggers.info("log", f"\t :=> {refinements_info.summary()}")
 
             # == ADD ACTIVE EVENT TO ACTIVE EVENT TABLE ==
             # The persistent self.active_table is extended in place; recycled
@@ -287,6 +297,7 @@ class KMC:
                     refinements_info,
                 )
                 self._close()
+                return
             (
                 result_reconstruction,
                 delta_t,
@@ -323,7 +334,7 @@ class KMC:
             self.loggers.events_applicable_info_line("events", sorted_selected_event)
             self.loggers.info("events", events_info)
 
-            # TODO: Temporary, need to unified kmc main loop and basin operations + ugly
+            # TODO: Temporary, need to unified kmc main loop and basin operations
             detector = DetectorThreshold()
             # Pre-execution snapshot for event recycling (needed before update_positions below)
             if self.config.control.recycle:
@@ -345,6 +356,7 @@ class KMC:
                     self.manager,
                     rate_constant=self.rate_constant,
                     loggers=self.loggers,
+                    rng=self.rng,
                 )
                 self.system.update_positions(
                     result_reconstruction.ok_value().min1_positions
@@ -370,7 +382,6 @@ class KMC:
                         dE_forward=result_basin.ok_value().energy_barrier,
                         num_reference_event=result_basin.ok_value().num_reference_event,
                     )
-                    neighbors = result_basin.ok_value().neighbors
                     tmp_active_table.add_events(tmp_event, self.reference_table)
                     # reconstruct event
                     result_basin_reconstruction = self._reconstruction_active_event(
@@ -619,7 +630,7 @@ class KMC:
         Raises
         ------
         IndexError
-            If no atoms are found for a given environment, random.choice will raise an IndexError.
+            If no atoms are found for a given environment, rng.choice will raise an IndexError.
 
         """
         central_atom_research_list = []
@@ -641,7 +652,7 @@ class KMC:
             if not tmp1:
                 continue  # no eligible atoms for this environment
             # Randomly choose nsearch atoms that have that environment
-            tmp2 = [random.choice(tmp1) for _i in range(nsearch)]
+            tmp2 = [int(self.rng.choice(tmp1)) for _i in range(nsearch)]
             central_atom_research_list += tmp2
         return central_atom_research_list
 
@@ -661,7 +672,9 @@ class KMC:
             The EventSearch class containing results of the event searches.
 
         """
-        event_search = EventSearch(self.config, self.system, self.manager, self.loggers)
+        event_search = EventSearch(
+            self.config, self.system, self.manager, self.loggers, rng=self.rng
+        )
         event_search.execute(central_atom_research_list)
         return event_search
 
@@ -719,6 +732,7 @@ class KMC:
             self.neighbors_list,
             self.atomic_environment,
             self.manager,
+            rng=self.rng,
         )
         # refinement.execute(df_reference_events, self.potential_energy)
         refinement.execute(
@@ -776,10 +790,10 @@ class KMC:
             [active_table.table.loc[i].at["k"] for i in range(len(active_table.table))]
         )
         if self.bias is None:
-            idx_selected_event, delta_t, ktot = rejection_free(l_k)
+            idx_selected_event, delta_t, ktot = rejection_free(l_k, rng=self.rng)
         else:
             idx_selected_event, delta_t, ktot = self.bias.select(
-                rejection_free,
+                partial(rejection_free, rng=self.rng),
                 l_k,
                 active_table,
                 self.system,
@@ -789,7 +803,20 @@ class KMC:
             )
         return idx_selected_event, delta_t, ktot
 
-    def reconstruction(self, active_table):
+    def reconstruction(
+        self, active_table: ActiveEventTable
+    ) -> (
+        tuple[
+            Result[ReconstructionOutput, ErrorInfo],
+            float,
+            float,
+            int,
+            list[int],
+            list[str],
+        ]
+        | None
+    ):
+        """Reconstruct a selected event, or return None if no event can execute."""
         # TODO make a Result
 
         err_reference = []
@@ -845,8 +872,8 @@ class KMC:
         )
 
     def _reconstruction_active_event(
-        self, idx_selected_event: int, active_table: AtomicEnvironment
-    ):
+        self, idx_selected_event: int, active_table: ActiveEventTable
+    ) -> Result[ReconstructionOutput, ErrorInfo]:
         event = active_table.table.loc[idx_selected_event]
         central_atom = event.at["atom_index"]
         # The stored positions follow the neighbors order of the step the event was
@@ -901,7 +928,7 @@ class KMC:
         new_positions = active_table.table.loc[idx_selected_event].at["final_positions"]
         self.system.update_positions(new_positions)
 
-    def minimize_system(self, positions=None) -> None:
+    def minimize_system(self, positions: np.ndarray | None = None) -> None:
         """Minimize the system and update its positions."""
         if self.config.control.restart_file is None:
             self.loggers.info("log", ":=> Minimizing the system")
@@ -983,27 +1010,27 @@ class KMC:
 
     def get_info_refinements(
         self,
-        results_refinements: list[Result[EventSearchOutput, ErrorType]],
+        results_refinements: list[Result[EventRefinementOutput, ErrorInfo]],
         n_partn_jobs: int,
         e_thr: float,
     ) -> RefinementsInfo:
-        """Get informations on refined events.
+        """Summarize the candidates processed during the refinement stage.
 
         See :func:`pykmc.info_simulation.info_refinements`.
 
         Parameters
         ----------
-        results_refinements : list[Result[EventSearchOutput, ErrorType]]
-           List of Results from the refinements.
+        results_refinements : list[Result[EventRefinementOutput, ErrorInfo]]
+            Results of the refinement stage.
         n_partn_jobs : int
-           Number of refinements sent to pARTn.
+            Number of candidates submitted to pARTn.
         e_thr : float
-           Barrier threshold (eV) above which events were not refined.
+            Barrier threshold (eV) above which the reference barrier was kept.
 
         Returns
         -------
         RefinementsInfo
-           The dataclass with refinements informations.
+            Counts and individual failures for this step.
 
         """
         return info_refinements(results_refinements, n_partn_jobs, e_thr)
@@ -1057,15 +1084,34 @@ class KMC:
         with open(self.config.control.visited_environments_output, "wb") as file:
             pickle.dump(self.visited_environments, file)
 
-    def _save_restart_file(self, last_step, last_time):
+    def _get_seed(self) -> int:
+        """Return the seed of the run.
+
+        On a restart with ``seed = 0``, the seed saved in the restart file is
+        reused so the resumed run draws the same numbers as the original one.
+        A non-zero input seed always wins.
         """
-        Save end simulation informations
-        """
+        seed = self.config.control.seed
+        if self.config.control.restart_file is not None:
+            restart_seed = int(np.load(self.config.control.restart_file)["seed"])
+            if seed == 0:
+                seed = restart_seed
+            elif seed != restart_seed:
+                self.loggers.warning(
+                    "log",
+                    "Input seed {} differs from the restart seed {}: the input seed "
+                    "is used.".format(seed, restart_seed),
+                )
+        return resolve_seed(seed)
+
+    def _save_restart_file(self, last_step: int, last_time: float) -> None:
+        """Save the restart file."""
         np.savez(
             "restart_" + str(last_step) + ".npz",
             last_step=last_step,
             last_time=last_time,
             total_wall_time=time.perf_counter() - self.loggers._start_wall_time,
+            seed=self.seed,
         )
 
     def _close(self) -> None:
