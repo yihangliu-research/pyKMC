@@ -139,7 +139,6 @@ def info_is_valid_reference_events(
 def info_refinements(
     results_refinements: list[Result[EventRefinementOutput, ErrorInfo]],
     n_partn_jobs: int,
-    e_thr: float,
 ) -> RefinementsInfo:
     """Summarize the results of the refinement stage.
 
@@ -149,8 +148,6 @@ def info_refinements(
         list of results from the refinement procedure.
     n_partn_jobs : int
         number of refinements sent to pARTn.
-    e_thr : float
-        barrier threshold (eV) above which events were not refined.
 
     Returns
     -------
@@ -203,7 +200,7 @@ def info_refinements(
             failures.append(info_refinement_failure(err))
 
     return RefinementsInfo(
-        n_attempts, n_successes, n_fails, n_partn_jobs, n_generic, e_thr, failures
+        n_attempts, n_successes, n_fails, n_partn_jobs, n_generic, failures
     )
 
 
@@ -223,7 +220,7 @@ def info_refinement_failure(err: ErrorInfo) -> dict:
 
     """
     variables = err.variables or {}
-    failure = {
+    return {
         # migrated modules are named by .key (docs/dev_results.md)
         "type": err.type.key if isinstance(err.type, ErrorCode) else err.type.name,
         "ref_event": variables.get("n_ref_event"),
@@ -231,16 +228,11 @@ def info_refinement_failure(err: ErrorInfo) -> dict:
         "sym": variables.get("sym"),
         "dE_reference": variables.get("dE_reference"),
         "dE_refined": variables.get("dE_refined"),
+        "refined": variables.get("refined"),
         "matching_score": variables.get("matching_score"),
+        "partn_code": variables.get("partn_code"),
+        "partn_message": variables.get("partn_message"),
     }
-    if (
-        err.type == ErrorType.EVENT_NOT_FOUND
-        and isinstance(err.details, tuple)
-        and len(err.details) == 2
-    ):
-        # last pARTn attempt; code 0: converged, but delr_sad >= r_delr_sad_thr
-        failure["partn_code"], failure["partn_message"] = err.details
-    return failure
 
 
 def info_active_events(

@@ -855,7 +855,12 @@ class LammpsEngine(Engine):
                     ErrorInfo(
                         type=ErrorType.EVENT_NOT_FOUND,
                         message="no event found",
+                        # Preserve the raw tuple for compatibility. Without an
+                        # attempt, the pARTn state cannot describe this job.
                         details=err,
+                        variables={"partn_code": err[0], "partn_message": err[1]}
+                        if attempt
+                        else None,
                     )
                 )
             return None

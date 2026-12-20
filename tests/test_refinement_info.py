@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from pykmc.info_simulation import info_refinement_failure, info_refinements
+from pykmc.info_simulation import info_refinements
 from pykmc.psr import PointSetRegistration, PSRError, PSROutput
 from pykmc.refinement import Refinement
 from pykmc.result import (
@@ -96,9 +96,7 @@ def _refine(
 
     refinement = Refinement(config, Mock(), system, neighbors, environments, manager)
     refinement.execute(reference_events, total_energy=total_energy)
-    info = info_refinements(
-        refinement.results, refinement.n_partn_jobs, refinement.e_thr
-    )
+    info = info_refinements(refinement.results, refinement.n_partn_jobs)
     return info, manager.partn_refine.call_count
 
 
@@ -120,7 +118,10 @@ def test_failed_refinements_are_identified(config_Cu, monkeypatch):
                 ErrorInfo(
                     type=ErrorType.EVENT_NOT_FOUND,
                     message="no event found",
-                    details=(-10, "NUMBER OF STEPS EXCEEDS THE LIMIT"),
+                    variables={
+                        "partn_code": -10,
+                        "partn_message": "NUMBER OF STEPS EXCEEDS THE LIMIT",
+                    },
                 )
             ),
             _partn_result(E_saddle=0.05),
@@ -129,11 +130,11 @@ def test_failed_refinements_are_identified(config_Cu, monkeypatch):
     )
 
     assert n_calls == info.n_partn_jobs == 3
-    assert info.summary() == (
-        "Refinements accepted: 1/3 (33.3%), 1 PSR rejections, 1 generic events"
+    assert info.summary(0.1) == (
+        "Refinements accepted: 1/3 (33.3%), 1 PSR rejections, 1 generic events, e_thr = 0.100000 eV"
     )
     written = yaml.safe_load(KMCLoopInfo(step=1, refinements_info=info).output_msg())
-    assert written["refinements_info"]["e_thr"] == 0.1
+    assert "e_thr" not in written["refinements_info"]
     assert written["refinements_info"]["failures"] == [
         {
             "type": "PSRError.NO_MATCH_FOUND",
@@ -148,6 +149,7 @@ def test_failed_refinements_are_identified(config_Cu, monkeypatch):
             "sym": 0,
             "dE_reference": 0.05,
             "dE_refined": 0.3,
+            "refined": "T",
         },
         {
             "type": "EVENT_NOT_FOUND",
@@ -178,11 +180,12 @@ def test_rejected_generic_event_is_not_a_partn_job(config_Cu, monkeypatch):
     )
 
     assert n_calls == info.n_partn_jobs == 0
-    assert info.summary() == (
-        "Refinements accepted: 0/0 (n/a), 1 PSR rejections, 0 generic events"
+    assert info.summary(0.1) == (
+        "Refinements accepted: 0/0 (n/a), 1 PSR rejections, 0 generic events, e_thr = 0.100000 eV"
     )
     assert info.failures[1]["type"] == "REFINEMENT_INVALID_ENERGY_BARRIER"
     assert info.failures[1]["ref_event"] == 1
+    assert info.failures[1]["refined"] == "F"
 
 
 def test_psr_rejection_and_two_symmetries(config_Cu, monkeypatch):
@@ -194,6 +197,7 @@ def test_psr_rejection_and_two_symmetries(config_Cu, monkeypatch):
             variables={"matching_score": 0.25},
         )
     )
+    # No engine currently raises this error. Exercise the historical invalid_minima key.
     bad_minimum = Err(
         ErrorInfo(type=ErrorType.REFINEMENT_INVALID_MINIMA, message="invalid minimum")
     )
@@ -219,17 +223,3 @@ def test_psr_rejection_and_two_symmetries(config_Cu, monkeypatch):
     assert "sym" not in before_sym
     assert after_sym["type"] == "REFINEMENT_INVALID_MINIMA"
     assert (after_sym["ref_event"], after_sym["sym"]) == (1, 1)
-
-
-def test_text_details_do_not_hide_the_failure():
-    """Details given as text are not split into a pARTn code and message."""
-    err = ErrorInfo(
-        type=ErrorType.EVENT_NOT_FOUND,
-        message="no event found",
-        details="-1",
-        variables={"n_ref_event": 3, "central_atom": 4, "sym": 0},
-    )
-    failure = info_refinement_failure(err)
-
-    assert failure["ref_event"] == 3
-    assert "partn_code" not in failure

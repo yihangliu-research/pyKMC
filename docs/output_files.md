@@ -75,24 +75,32 @@ refinements_info:
   # n_fails omitted here
   n_partn_jobs: 12
   n_generic: 0
-  e_thr: 1.2883775821133896
 ```
 
 `n_attempts` counts the results of this step's refinement stage. A failed
 point set registration (PSR) gives one result before symmetry expansion.
 For a match, each symmetry gives a separate result. `n_sucesses` includes
 the `n_generic` candidates that kept their reference barrier above the
-threshold `e_thr` (eV). `n_partn_jobs` counts submissions to pARTn.
+threshold reported in `pykmc.log`. `n_partn_jobs` counts submissions to pARTn.
 Retries within a submission count once.
 
 If a candidate fails, `failures` records its `type`, reference table index
 `ref_event`, central atom index `central_atom` and reference barrier
 `dE_reference` (eV). `sym` indexes the symmetry operation for that reference
-event in this step. Indices start at zero. PSR failures have no `sym`.
+event. Use it together with the step, `ref_event` and `central_atom` to
+identify the candidate. Indices start at zero. PSR failures have no `sym`.
 Other details depend on the failure, including `matching_score`, the
-rejected `dE_refined` (eV) or the last pARTn `partn_code` and `partn_message`.
-Empty fields are omitted. The last step is recorded even if no event
-can be executed.
+last pARTn `partn_code` and `partn_message`, or the rejected barrier
+`dE_refined` (eV). For a rejected barrier, `refined` is `T` for a pARTn
+result and `F` for a candidate that kept the reference barrier.
+For `EVENT_NOT_FOUND`, `partn_code: 0` means the last pARTn attempt reported
+no error, but the saddle displacement did not satisfy the acceptance
+criterion `delr_sad < r_delr_sad_thr`.
+Empty fields, including an empty `partn_message`, are omitted.
+
+If no event can be executed after refinement, the step is still recorded.
+If the reference event table is empty before refinement, the run stops
+without writing a `pykmc.info` block for that step.
 
 ## `pykmc.log`
 
@@ -100,7 +108,8 @@ The main log: pyKMC version and git commit, number of MPI ranks, parameters of t
 
 ```
 pyKMC version : 1.0.0
-...
+Git branch    : release/1.0.0
+Git commit    : v1.0.0-rc1
 MPI ranks     : 8
 ...
 :=> Random seed = 12345
@@ -109,7 +118,7 @@ Step : 1
 	 :=> Searching 10 reference events
 	 :=> Adding 1 events to the reference table
 	 :=> Refining 12 events
-	 :=> Refinements accepted: 12/12 (100.0%), 0 PSR rejections, 0 generic events
+	 :=> Refinements accepted: 12/12 (100.0%), 0 PSR rejections, 0 generic events, e_thr = 1.288378 eV
 	 :=> 12 active events after removing duplicates.
 	 :=> Event Reconstruction
 ```
@@ -117,6 +126,7 @@ Step : 1
 The acceptance line counts successful pARTn refinements
 (`n_sucesses - n_generic`) out of `n_partn_jobs`, before duplicate removal
 and reconstruction. With no submissions it reports `0/0 (n/a)`.
+The log rounds the refinement threshold `e_thr` to six decimal places in eV.
 
 ## `trajkmc.xyz`
 

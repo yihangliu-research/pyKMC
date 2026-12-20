@@ -242,31 +242,35 @@ class RefinementsInfo:
         Total number of refinement attempts.
     n_sucesses : int
         Number of successful refinements.
-    n_fails : dict[str, int]
-        Dictionary mapping refinement failure reasons.
+    n_fails : dict[str, dict]
+        Counts and optional candidate details by refinement failure reason.
     n_partn_jobs : int
         Refinements sent to pARTn (engine retries count as one).
     n_generic : int
         Successes that kept the reference barrier (above e_thr, not refined).
-    e_thr : float
-        Barrier threshold (eV) above which events were not refined.
     failures : list[dict]
         One record per failed attempt: error type, reference event, central
         atom, symmetry index, reference barrier and, when available, refined
-        barrier, matching score and the last pARTn error code and message.
+        barrier, refinement flag, matching score and the last pARTn error.
 
     """
 
     n_attempts: int
     n_sucesses: int
-    n_fails: dict[str, int]
+    n_fails: dict[str, dict]
     n_partn_jobs: int
     n_generic: int
-    e_thr: float
     failures: list[dict]
 
-    def summary(self) -> str:
-        """Return a one-line summary of the pARTn refinements for pykmc.log."""
+    def summary(self, e_thr: float) -> str:
+        """Summarize the pARTn refinements for pykmc.log.
+
+        Parameters
+        ----------
+        e_thr : float
+            Reference barrier threshold for refinement, in eV.
+
+        """
         n_psr = (
             self.n_fails["no_match_found"]["n"]
             + self.n_fails["matching_score_>_matching_threshold"]["n"]
@@ -276,7 +280,8 @@ class RefinementsInfo:
         rate = f"{100 * n_accepted / n_jobs:.1f}%" if n_jobs else "n/a"
         return (
             f"Refinements accepted: {n_accepted}/{n_jobs} ({rate}), "
-            f"{n_psr} PSR rejections, {self.n_generic} generic events"
+            f"{n_psr} PSR rejections, {self.n_generic} generic events, "
+            f"e_thr = {e_thr:.6f} eV"
         )
 
 

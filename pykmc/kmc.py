@@ -265,9 +265,11 @@ class KMC:
                 existing_pairs=self.active_table.existing_pairs(),
             )
             refinements_info = self.get_info_refinements(
-                refinement.results, refinement.n_partn_jobs, refinement.e_thr
+                refinement.results, refinement.n_partn_jobs
             )
-            self.loggers.info("log", f"\t :=> {refinements_info.summary()}")
+            self.loggers.info(
+                "log", f"\t :=> {refinements_info.summary(refinement.e_thr)}"
+            )
 
             # == ADD ACTIVE EVENT TO ACTIVE EVENT TABLE ==
             # The persistent self.active_table is extended in place; recycled
@@ -1012,7 +1014,6 @@ class KMC:
         self,
         results_refinements: list[Result[EventRefinementOutput, ErrorInfo]],
         n_partn_jobs: int,
-        e_thr: float,
     ) -> RefinementsInfo:
         """Summarize the candidates processed during the refinement stage.
 
@@ -1024,8 +1025,6 @@ class KMC:
             Results of the refinement stage.
         n_partn_jobs : int
             Number of candidates submitted to pARTn.
-        e_thr : float
-            Barrier threshold (eV) above which the reference barrier was kept.
 
         Returns
         -------
@@ -1033,7 +1032,7 @@ class KMC:
             Counts and individual failures for this step.
 
         """
-        return info_refinements(results_refinements, n_partn_jobs, e_thr)
+        return info_refinements(results_refinements, n_partn_jobs)
 
     def _log_step_info(
         self,

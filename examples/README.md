@@ -1,6 +1,8 @@
 # Examples
 
-Each subdirectory contains an input template and the outputs of a reference run in `expected_outputs/` (`pykmc.out`, `pykmc.events`, `pykmc.info`, `pykmc.log`). See `pykmc.log` for the commit used for each run. The archived examples predate the refinement diagnostics. `compare_outputs.py` checks the entire `pykmc.info` document for each step, including any new fields.
+Each subdirectory contains an input template and reference outputs in `expected_outputs/` (`pykmc.out`, `pykmc.events`, `pykmc.info`, `pykmc.log`). The original runs used the `v1.0.0` simulation code. Each `pykmc.log` identifies the original run's revision. See `compare_outputs.py` to compare a run.
+
+For `cSi_511at_monovacancy`, `pykmc.info` was regenerated with refinement diagnostics. The other three reference files are unchanged.
 
 ## How to run an example
 
@@ -14,33 +16,7 @@ Each subdirectory contains an input template and the outputs of a reference run 
    mpirun -n 8 python -m pykmc -in input.in
    ```
 
-## Inspecting failed refinements
-
-In a fresh copy of `Cu_fcc_2047at_monovacancy`, set `n_steps = 1` in
-`[Control]` and add `r_nevalf_max = 60` and `r_max_attempts = 1` under
-`[pARTn]` in `input.in`. These low limits deliberately stop the refinements
-early. Leave the template unchanged.
-
-In one run all 12 submissions failed. The first entry in
-`refinements_info.failures` in `pykmc.info` was
-
-```yaml
-- type: EVENT_NOT_FOUND
-  ref_event: 0
-  central_atom: 883
-  sym: 0
-  dE_reference: 0.6755890770309634
-  partn_code: -10
-  partn_message: NUMBER OF STEPS EXCEEDS THE LIMIT
-```
-
-The corresponding line in `pykmc.log` was
-
-```text
-:=> Refinements accepted: 0/12 (0.0%), 0 PSR rejections, 0 generic events
-```
-
-See [Output files](../docs/output_files.md#pykmcinfo) for the counters and optional fields.
+For per-candidate failures and the refinement counts, see [Output files](../docs/output_files.md#pykmcinfo).
 
 ## Nickel
 

@@ -1,8 +1,15 @@
+import pickle
+from math import nextafter
+from unittest.mock import Mock
+
+import numpy as np
 import pytest
 
 pytest.importorskip("lammps")
 
 from pykmc.engine import Engine, EngineExtension
+from pykmc.engine.lammps import LammpsEngine
+from pykmc.result import ErrorType
 from .test_engine_contract import EngineContractTests
 from dataclasses import dataclass, field
 
@@ -26,16 +33,71 @@ def lammps_config_Ni():
     return LammpsConfig()
 
 
+@pytest.fixture
+def require_serial():
+    from mpi4py import MPI
+
+    if MPI.COMM_WORLD.Get_size() > 1:
+        pytest.skip("serial tests must run without mpirun")
+
+
+@pytest.fixture
+def refinement_engine(require_serial, monkeypatch):
+    plugin = Mock()
+    monkeypatch.setattr("pykmc.engine.lammps.pypARTn", plugin)
+    return Mock(_is_rank0=True, engine_id=1, comm=None), plugin.artn.return_value
+
+
+@pytest.mark.parametrize("errors", [[(-1, "first"), (-10, "limit")], [(0, "")], []])
+def test_partn_refine_failure(refinement_engine, config_Cu, errors):
+    """Report only the last attempt, including a displacement rejection."""
+    engine, artn = refinement_engine
+    config_Cu.partn.r_max_attempts = len(errors)
+    artn.extract.return_value = config_Cu.partn.r_delr_sad_thr
+    initial = (-10, "unrelated")
+    artn.get_error.return_value = initial
+    attempts = 0
+
+    # Only a minimization changes the plugin state. Reading it again is harmless.
+    def command(line):
+        nonlocal attempts
+        if line.startswith("minimize "):
+            artn.get_error.return_value = errors[attempts]
+            attempts += 1
+
+    engine.lmp.command.side_effect = command
+    result = LammpsEngine.partn_refine(engine, config_Cu, 0, zseed=99)
+    assert attempts == len(errors)
+    err = pickle.loads(pickle.dumps(result)).err_value()
+    assert err.type == ErrorType.EVENT_NOT_FOUND
+    last = errors[-1] if errors else initial
+    assert err.details == last
+    if errors:
+        assert err.variables == {"partn_code": last[0], "partn_message": last[1]}
+    else:
+        assert err.variables is None
+
+
+def test_partn_refine_accepts_just_below_threshold(refinement_engine, config_Cu):
+    engine, artn = refinement_engine
+    config_Cu.partn.r_max_attempts = 1
+    artn.get_error.return_value = (0, "")
+    data = {
+        "delr_sad": nextafter(config_Cu.partn.r_delr_sad_thr, 0.0),
+        "etot_sad": 0.05,
+        "tau_sad": np.zeros((1, 3)),
+    }
+    artn.extract.side_effect = data.__getitem__
+    engine._positions_from_lammps.return_value = data["tau_sad"]
+
+    result = LammpsEngine.partn_refine(engine, config_Cu, 0, zseed=99)
+    assert result.is_ok()
+    assert result.ok_value().refined == "T"
+
+
 class TestLammpsEngineSerial(EngineContractTests):
     @pytest.fixture(autouse=True)
-    def require_serial(self):
-        from mpi4py import MPI
-
-        if MPI.COMM_WORLD.Get_size() > 1:
-            pytest.skip("serial tests must run without mpirun")
-
-    @pytest.fixture(autouse=True)
-    def setup(self, lammps_config_Ni, system):
+    def setup(self, require_serial, lammps_config_Ni, system):
         self.config = lammps_config_Ni
         self.system = system
 

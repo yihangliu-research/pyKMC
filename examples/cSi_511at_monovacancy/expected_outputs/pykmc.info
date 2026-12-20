@@ -32,6 +32,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 2
@@ -67,6 +69,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 3
@@ -102,6 +106,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 4
@@ -137,6 +143,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 5
@@ -172,6 +180,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 6
@@ -207,6 +217,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 7
@@ -242,6 +254,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 8
@@ -277,6 +291,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 9
@@ -312,6 +328,8 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 
 ---
 step: 10
@@ -347,4 +365,6 @@ refinements_info:
       n: 0
     event_not_found:
       n: 0
+  n_partn_jobs: 4
+  n_generic: 48
 

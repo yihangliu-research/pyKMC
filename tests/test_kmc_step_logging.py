@@ -11,13 +11,13 @@ The test drives one real ``KMC.run`` step with the engine-, search- and
 refinement-stages stubbed out, and asserts the step line was written from the
 still-live row and that the prune still ran afterwards.
 
-A second test checks that a step where no event can be executed still writes
-its pykmc.info block, with the refinement failures, before the run closes.
+After refinement, the step must also be logged if the active table starts
+empty or every reconstruction fails.
 """
 
-import sys
 from types import SimpleNamespace
 from typing import Any, Optional
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -48,7 +48,7 @@ class _FakeManager:
     def broadcast(self, *args: Any, **kwargs: Any) -> None:
         """Pretend to broadcast a call to the engines."""
 
-    def close_all(self) -> None:
+    def shutdown(self) -> None:
         """Pretend to shut the pool down."""
 
 
@@ -64,11 +64,14 @@ class _RecordingLoggers:
     def __init__(self) -> None:
         self.step_lines: list[dict[str, Any]] = []
         self.info_blocks: list[str] = []
+        self.summaries: list[str] = []
 
     def info(self, name: str, msg: Any = "", *args: Any, **kwargs: Any) -> None:
         """Record pykmc.info blocks, swallow other info messages."""
         if name == "info":
             self.info_blocks.append(msg)
+        if name == "log" and "Refinements accepted:" in msg:
+            self.summaries.append(msg)
 
     def error(self, *args: Any, **kwargs: Any) -> None:
         """Swallow error messages."""
@@ -135,81 +138,67 @@ class _FakeRefinement:
         return self._outputs
 
 
-def _one_step_kmc(
-    config: Any,
-    system: Any,
-    reference_table: Any,
-    visited_environments: Any,
-    refinement: _FakeRefinement,
-    monkeypatch: pytest.MonkeyPatch,
-) -> KMC:
-    """One-step KMC with every stage before the reconstruction stubbed."""
-    config.control.n_steps = 1
-    config.control.basin = False
-    config.control.recycle = False
+@pytest.fixture
+def sim(
+    config_Cu,
+    system_Cu,
+    reference_table_Cu_fake,
+    visited_environments_Cu,
+    monkeypatch,
+    tmp_path,
+):
+    """One real KMC step with controlled search and refinement results."""
+    monkeypatch.chdir(tmp_path)
+    config_Cu.control.n_steps = 1
+    config_Cu.control.basin = False
+    config_Cu.control.recycle = False
 
-    sim = KMC(config)
-    sim.system = system
+    sim = KMC(config_Cu)
+    sim.system = system_Cu
     sim.manager = _FakeManager()
     sim.loggers = _RecordingLoggers()
-    sim.rate_constant = make_rate_constant(config)
-    sim.reference_table = reference_table
-    sim.visited_environments = visited_environments
+    sim.rate_constant = make_rate_constant(config_Cu)
+    sim.reference_table = reference_table_Cu_fake
+    sim.visited_environments = visited_environments_Cu
     # The fake table predates the idx_ref and k_pref columns add_events reads.
-    reference = reference_table.table
+    reference = sim.reference_table.table
     reference["idx_ref"] = reference.index
-    reference["k_pref"] = config.rateconstant.k0
+    reference["k_pref"] = config_Cu.rateconstant.k0
 
     monkeypatch.setattr(sim, "minimize_system", lambda: None)
     monkeypatch.setattr(sim, "execute_event_searches", lambda atoms: _FakeEventSearch())
     monkeypatch.setattr(sim, "add_reference_events", lambda results: [])
-    monkeypatch.setattr(
-        sim, "execute_refinements", lambda subset, existing_pairs=None: refinement
-    )
+    sim.execute_refinements = Mock()
     monkeypatch.setattr(sim, "_save", lambda: None)
     monkeypatch.setattr(sim, "_append_snapshot_to_trajectory", lambda: None)
     monkeypatch.setattr(sim, "_save_restart_file", lambda *args: None)
     return sim
 
 
-def test_step_log_reads_executed_row_before_prune(
-    config_Cu: Any,
-    system_Cu: Any,
-    reference_table_Cu_fake: Any,
-    visited_environments_Cu: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-) -> None:
-    """One executed step must log the event's row, then prune the table."""
-    ref_idx = int(reference_table_Cu_fake.table.index[0])
-    positions = np.array(system_Cu.positions, copy=True)
-    refined_event = EventRefinementOutput(
-        central_atom_index=0,
-        saddle_positions=positions.copy(),
+def _refined_event(sim, atom):
+    return EventRefinementOutput(
+        central_atom_index=atom,
+        saddle_positions=sim.system.positions.copy(),
         E_saddle=1.0,
-        min2_positions=positions.copy(),
+        min2_positions=sim.system.positions.copy(),
         dE_forward=0.5,
-        num_reference_event=ref_idx,
+        num_reference_event=int(sim.reference_table.table.index[0]),
         refined="T",
     )
-    reconstruction_output = SimpleNamespace(
-        min2_positions=positions.copy(), min2_etot=-1.0
-    )
 
-    sim = _one_step_kmc(
-        config_Cu,
-        system_Cu,
-        reference_table_Cu_fake,
-        visited_environments_Cu,
-        _FakeRefinement([refined_event]),
-        monkeypatch,
+
+def test_step_log_reads_executed_row_before_prune(sim, monkeypatch):
+    """One executed step must log the event's row, then prune the table."""
+    refined_event = _refined_event(sim, 0)
+    sim.execute_refinements.return_value = _FakeRefinement([refined_event])
+    reconstruction_output = SimpleNamespace(
+        min2_positions=sim.system.positions.copy(), min2_etot=-1.0
     )
     monkeypatch.setattr(
         sim,
         "reconstruction",
         lambda table: (Ok(reconstruction_output), 1.0, 1.0, 0, [], []),
     )
-    monkeypatch.setattr(sim, "_close", lambda: None)
     monkeypatch.setattr(
         kmc_module,
         "info_active_events",
@@ -218,66 +207,102 @@ def test_step_log_reads_executed_row_before_prune(
         ),
     )
 
-    monkeypatch.chdir(tmp_path)
-    sim.run()
+    with pytest.raises(SystemExit):
+        sim.run()
 
     # The step line was written from the still-live executed row.
     assert len(sim.loggers.step_lines) == 1
     line = sim.loggers.step_lines[0]
-    assert line["num_reference_event"] == ref_idx
+    assert line["num_reference_event"] == refined_event.num_reference_event
     assert line["energy_barrier"] == pytest.approx(0.5)
     (block,) = sim.loggers.info_blocks
     stats = yaml.safe_load(block)["refinements_info"]
     assert stats["n_partn_jobs"] == stats["n_sucesses"] == 1
     assert "failures" not in stats
+    assert "e_thr" not in stats
+    (summary,) = sim.loggers.summaries
+    assert summary.endswith("e_thr = 0.100000 eV")
 
     # The prune still ran after the log: with no recycler attached the
     # persistent active table is cleared for the next step.
     assert len(sim.active_table.table) == 0
 
 
-def test_step_info_written_when_no_event_can_be_executed(
-    config_Cu: Any,
-    system_Cu: Any,
-    reference_table_Cu_fake: Any,
-    visited_environments_Cu: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-) -> None:
+def test_empty_reference_table_stops_before_refinement(sim):
+    """An empty reference table stops the step before any refinement output."""
+    sim.reference_table.table = sim.reference_table.table.iloc[:0].copy()
+    with pytest.raises(SystemExit):
+        sim.run()
+
+    sim.execute_refinements.assert_not_called()
+    assert sim.loggers.summaries == []
+    assert sim.loggers.info_blocks == []
+    assert sim.loggers.step_lines == []
+
+
+def test_step_info_written_when_no_event_can_be_executed(sim):
     """The last step's pykmc.info block, with its failures, is written before exit."""
     failure = Err(
         ErrorInfo(
             type=ErrorType.EVENT_NOT_FOUND,
             message="no event found",
-            details=(-10, "step limit"),
-            variables={"n_ref_event": 3, "central_atom": 4, "sym": 0},
+            variables={
+                "n_ref_event": 3,
+                "central_atom": 4,
+                "sym": 0,
+                "partn_code": 0,
+                "partn_message": "",
+            },
         )
     )
-    sim = _one_step_kmc(
-        config_Cu,
-        system_Cu,
-        reference_table_Cu_fake,
-        visited_environments_Cu,
-        _FakeRefinement([], failures=(failure,)),
-        monkeypatch,
-    )
-    monkeypatch.setattr(sim, "_close", sys.exit)
+    sim.execute_refinements.return_value = _FakeRefinement([], failures=(failure,))
 
-    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit):
         sim.run()
 
     (block,) = sim.loggers.info_blocks
     info = yaml.safe_load(block)
     assert info["step"] == 1
+    assert "e_thr" not in info["refinements_info"]
+    (summary,) = sim.loggers.summaries
+    assert "Refinements accepted: 0/1" in summary
+    assert summary.endswith("e_thr = 0.100000 eV")
     assert info["refinements_info"]["failures"] == [
         {
             "type": "EVENT_NOT_FOUND",
             "ref_event": 3,
             "central_atom": 4,
             "sym": 0,
-            "partn_code": -10,
-            "partn_message": "step limit",
+            "partn_code": 0,
         }
     ]
+    assert sim.loggers.step_lines == []
+
+
+def test_step_info_written_after_all_reconstructions_fail(sim, monkeypatch):
+    """Reconstruction failures must not erase or reclassify successful refinements."""
+    events = [_refined_event(sim, atom) for atom in (0, 1)]
+    sim.execute_refinements.return_value = _FakeRefinement(events)
+    attempted = []
+
+    def reject(idx, active_table):
+        attempted.append(active_table.table.loc[idx, "atom_index"])
+        return Err(
+            ErrorInfo(type=ErrorType.RECONSTRUCTION_INVALID_MIN1, message="bad minimum")
+        )
+
+    monkeypatch.setattr(sim, "_reconstruction_active_event", reject)
+    with pytest.raises(SystemExit):
+        sim.run()
+
+    assert sorted(attempted) == [0, 1]
+    assert sim.active_table.table.empty
+    (block,) = sim.loggers.info_blocks
+    info = yaml.safe_load(block)
+    assert info["step"] == 1
+    stats = info["refinements_info"]
+    assert stats["n_partn_jobs"] == stats["n_sucesses"] == 2
+    assert "failures" not in stats
+    (summary,) = sim.loggers.summaries
+    assert "Refinements accepted: 2/2" in summary
     assert sim.loggers.step_lines == []

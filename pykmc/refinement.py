@@ -398,7 +398,8 @@ class Refinement:
                     type=ErrorType.REFINEMENT_INVALID_ENERGY_BARRIER,
                     message="refinement energy barrier does not match reference one",
                     variables={
-                        "dE_refined": float(result_refine.ok_value().dE_forward)
+                        "dE_refined": float(result_refine.ok_value().dE_forward),
+                        "refined": result_refine.ok_value().refined,
                     },
                 )
             )
